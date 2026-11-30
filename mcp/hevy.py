@@ -130,6 +130,11 @@ class HevyClient:
     def exercise_template(self, template_id: str) -> dict | None:
         return self._get(f"/v1/exercise_templates/{template_id}")
 
+    def weight_unit(self) -> str:
+        """The user's preferred weight unit in Hevy: ``"kg"`` or ``"lbs"``."""
+        body = self._get("/v1/user/info") or {}
+        return (body.get("data") or {}).get("weight_unit") or "kg"
+
 
 # --- Caches ------------------------------------------------------------------
 #
@@ -141,13 +146,29 @@ class HevyClient:
 _lock = threading.Lock()
 _templates: tuple[float, dict[str, dict]] | None = None
 _workouts: tuple[float, datetime, list[dict]] | None = None
+_unit: tuple[float, str] | None = None
 
 
 def reset_caches() -> None:
-    global _templates, _workouts
+    global _templates, _workouts, _unit
     with _lock:
         _templates = None
         _workouts = None
+        _unit = None
+
+
+def uses_lbs(client: HevyClient) -> bool:
+    """Whether the user logs in pounds (cached for a day; kg on any failure)."""
+    global _unit
+    with _lock:
+        now = time.monotonic()
+        if _unit is None or now - _unit[0] > _TEMPLATE_TTL_S:
+            try:
+                unit = client.weight_unit()
+            except HevyError:
+                unit = "kg"
+            _unit = (now, unit)
+        return _unit[1] == "lbs"
 
 
 def get_templates(client: HevyClient, needed_ids: set[str]) -> dict[str, dict]:
@@ -185,12 +206,24 @@ def _num(value):
     return int(f) if f.is_integer() else round(f, 2)
 
 
+LB_PER_KG = 2.20462
+
+
+def to_lb(kg) -> float | int | None:
+    """kg -> lb rounded to the nearest 0.5 lb (Hevy stores kg converted from lb)."""
+    if kg is None:
+        return None
+    return _num(round(float(kg) * LB_PER_KG * 2) / 2)
+
+
 def _is_working(s: dict) -> bool:
     return (s.get("type") or "normal") != WARMUP
 
 
-def _set_record(s: dict) -> dict:
+def _set_record(s: dict, lbs: bool = False) -> dict:
     rec = {"set_type": s.get("type") or "normal"}
+    if lbs and s.get("weight_kg") is not None:
+        rec["weight_lb"] = to_lb(s["weight_kg"])
     for out_key, in_key in (
         ("weight_kg", "weight_kg"),
         ("reps", "reps"),
@@ -217,7 +250,7 @@ def _cardio_seconds(sets) -> float:
     return sum(float(s.get("duration_seconds") or 0) for s in sets)
 
 
-def summarize_workout(w: dict, templates: dict[str, dict], tz: tzinfo) -> dict:
+def summarize_workout(w: dict, templates: dict[str, dict], tz: tzinfo, lbs: bool = False) -> dict:
     start = parse_ts(w.get("start_time"))
     end = parse_ts(w.get("end_time"))
     exercises = []
@@ -236,8 +269,11 @@ def summarize_workout(w: dict, templates: dict[str, dict], tz: tzinfo) -> dict:
         rec = {
             "name": ex.get("title"),
             "primary_muscle_group": muscle,
-            "sets": [_set_record(s) for s in sets],
+            "equipment": (templates.get(ex.get("exercise_template_id") or "") or {}).get("equipment"),
+            "sets": [_set_record(s, lbs) for s in sets],
         }
+        if rec["equipment"] is None:
+            del rec["equipment"]
         if ex.get("superset_id") is not None:
             rec["superset_id"] = ex["superset_id"]
         if ex.get("notes"):
@@ -254,6 +290,8 @@ def summarize_workout(w: dict, templates: dict[str, dict], tz: tzinfo) -> dict:
         "cardio_min": round(cardio_s / 60, 1),
         "exercises": exercises,
     }
+    if lbs:
+        out["tonnage_lb"] = round(tonnage * LB_PER_KG)
     if w.get("description"):
         out["description"] = w["description"]
     return out
@@ -268,7 +306,9 @@ def iso_week_label(d: date) -> str:
     return f"{year}-W{week:02d}"
 
 
-def weekly_volume(workouts: list[dict], templates: dict[str, dict], tz: tzinfo, weeks: int, today: date) -> list[dict]:
+def weekly_volume(
+    workouts: list[dict], templates: dict[str, dict], tz: tzinfo, weeks: int, today: date, lbs: bool = False
+) -> list[dict]:
     """Working sets per primary muscle group and tonnage per ISO week.
 
     Returns one record per week (oldest first) for the ``weeks`` most recent
@@ -314,6 +354,8 @@ def weekly_volume(workouts: list[dict], templates: dict[str, dict], tz: tzinfo, 
             "tonnage_kg": round(b["tonnage"], 1),
             "cardio_min": round(b["cardio_s"] / 60, 1),
         }
+        if lbs:
+            rec["tonnage_lb"] = round(b["tonnage"] * LB_PER_KG)
         if prev is not None:
             muscles = sorted(set(sets) | set(prev))
             rec["change_vs_prev_week"] = {
@@ -331,7 +373,7 @@ def epley(weight_kg: float, reps: float) -> float:
     return weight_kg * (1 + reps / 30)
 
 
-def _best_by_exercise(workouts: list[dict], tz: tzinfo) -> dict[str, dict]:
+def _best_by_exercise(workouts: list[dict], tz: tzinfo, lbs: bool = False) -> dict[str, dict]:
     best: dict[str, dict] = {}
     for w in workouts:
         start = parse_ts(w.get("start_time"))
@@ -349,19 +391,21 @@ def _best_by_exercise(workouts: list[dict], tz: tzinfo) -> dict[str, dict]:
                         "e1rm": e1rm,
                         "title": ex.get("title"),
                         "date": start.astimezone(tz).date().isoformat() if start else None,
-                        "set": {k: v for k, v in _set_record(s).items() if k in ("weight_kg", "reps", "rpe")},
+                        "set": {
+                            k: v for k, v in _set_record(s, lbs).items() if k in ("weight_kg", "weight_lb", "reps", "rpe")
+                        },
                     }
     return best
 
 
 def estimate_prs(
-    workouts: list[dict], templates: dict[str, dict], tz: tzinfo, weeks: int, now: datetime
+    workouts: list[dict], templates: dict[str, dict], tz: tzinfo, weeks: int, now: datetime, lbs: bool = False
 ) -> list[dict]:
     """Best Epley e1RM per exercise in the last ``weeks`` weeks vs the period before.
 
     ``workouts`` must cover both periods (2 x ``weeks``). Only working sets
     with a positive weight and 1-12 reps count. Exercises not trained in the
-    current period are omitted.
+    current period are omitted. Sorted by ``best_e1rm_kg``, heaviest first.
     """
     split = now - timedelta(weeks=weeks)
     current, previous = [], []
@@ -370,7 +414,7 @@ def estimate_prs(
         if start is None:
             continue
         (current if start >= split else previous).append(w)
-    cur_best = _best_by_exercise(current, tz)
+    cur_best = _best_by_exercise(current, tz, lbs)
     prev_best = _best_by_exercise(previous, tz)
 
     records = []
@@ -380,6 +424,7 @@ def estimate_prs(
             "exercise": t.get("title") or b["title"],
             "primary_muscle_group": t.get("primary_muscle_group") or "unknown",
             "best_e1rm_kg": round(b["e1rm"], 1),
+            **({"best_e1rm_lb": to_lb(b["e1rm"])} if lbs else {}),
             "date": b["date"],
             "set": b["set"],
             "prev_best_e1rm_kg": None,
@@ -392,5 +437,5 @@ def estimate_prs(
             rec["change_kg"] = round(b["e1rm"] - p["e1rm"], 1)
             rec["change_pct"] = round((b["e1rm"] - p["e1rm"]) / p["e1rm"] * 100, 1)
         records.append(rec)
-    records.sort(key=lambda r: (r["primary_muscle_group"], r["exercise"] or ""))
+    records.sort(key=lambda r: (-r["best_e1rm_kg"], r["exercise"] or ""))
     return records

@@ -45,7 +45,7 @@ escape hatch.
 
 | Tool | Description | Default window |
 | --- | --- | --- |
-| `get_workouts` | One record per session (run, ride, walk, strength…): type, start/end, duration, active kcal, distance, avg/max HR, and minutes + % in HR zones computed from the per-minute HR samples, with `zone2_min` called out. Zones are % of `MAX_HR` (default 186): Z1 50–60 %, **Z2 60–70 %**, Z3 70–80 %, Z4 80–90 %, Z5 ≥ 90 %; the response lists each zone's bpm range. `days=1` = today. | 14 calendar days |
+| `get_workouts` | One record per session (run, ride, walk, strength…): type, start/end, duration, active kcal, distance, avg/max HR, and minutes + % in HR zones computed from the per-minute HR samples, with `zone2_min` called out, plus `source` and `history_start` (oldest stored session — older sessions need a backfill, see step 5b). Zones are % of `MAX_HR` (default 186): Z1 50–60 %, **Z2 60–70 %**, Z3 70–80 %, Z4 80–90 %, Z5 ≥ 90 %; the response lists each zone's bpm range. `days=1` = today. | 14 calendar days |
 
 **Strength training — Hevy (optional, read-only):**
 
@@ -58,9 +58,9 @@ zone, which follows your phone automatically (see `LOCAL_TZ` below).
 
 | Tool | Description | Default window |
 | --- | --- | --- |
-| `get_hevy_workouts` | Every workout in full: date, title, start/end, duration, working sets, tonnage, and each exercise with primary muscle group and every set (`set_type` warmup/normal/failure/dropset, `weight_kg`, `reps`, `rpe`, `duration_s`, `distance_m`). `days=1` = today. | 7 calendar days |
+| `get_hevy_workouts` | Every workout in full: date, title, start/end, duration, working sets, tonnage, and each exercise with primary muscle group, equipment and every set (`set_type` warmup/normal/failure/dropset, `weight_kg`, `reps`, `rpe`, `duration_s`, `distance_m`). If your Hevy unit is lbs, sets also carry `weight_lb` and tonnage `tonnage_lb`. `days=1` = today. | 7 calendar days |
 | `get_hevy_volume` | Working sets (warm-ups and cardio excluded) per primary muscle group per ISO week, total tonnage, cardio minutes, and set-count change vs the previous week. | 4 ISO weeks |
-| `get_hevy_prs` | Best estimated 1RM (Epley, working sets of 1–12 reps) per exercise with the date and set that produced it, and change vs the preceding period of equal length. | 12 weeks |
+| `get_hevy_prs` | Best estimated 1RM (Epley, working sets of 1–12 reps) per exercise, heaviest first, with the date and set that produced it, and change vs the preceding period of equal length. | 12 weeks |
 
 **Daily HEALTH REPORT (read/write):**
 
@@ -265,7 +265,9 @@ REST API automation (**Automations → + → REST API**):
 | Sync cadence | as often as you like, e.g. every hour — a run then shows up within the hour |
 
 Tap **Run Now**, then `ls /opt/health/data/workouts_*.json` on the server
-should show a file. Exports may overlap; sessions are deduplicated by workout
+should show a file. "Since Last Sync" only sends recent sessions; to load
+older history, use the app's **Export Existing Data → Manual Upload** with this
+automation and a start date (sessions are deduplicated, so overlaps are fine). Exports may overlap; sessions are deduplicated by workout
 id. If the automation was accidentally pointed at `/ingest`, Workouts JSON is
 recognised there too and stored the same way.
 

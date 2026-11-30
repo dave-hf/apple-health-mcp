@@ -26,8 +26,9 @@ TEMPLATES = json.loads((FIXTURES / "hevy_templates.json").read_text())
 class FakeHevy:
     """Serves fixture pages and records every request made."""
 
-    def __init__(self):
+    def __init__(self, unit: str = "kg"):
         self.requests: list[httpx.Request] = []
+        self.unit = unit
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -38,6 +39,8 @@ class FakeHevy:
             assert int(request.url.params["pageSize"]) <= 10
             page = WORKOUT_PAGES.get(request.url.params["page"])
             return httpx.Response(200, json=page or {"page": 99, "page_count": 3, "workouts": []})
+        if path == "/v1/user/info":
+            return httpx.Response(200, json={"data": {"id": "u1", "weight_unit": self.unit}})
         if path == "/v1/exercise_templates":
             return httpx.Response(200, json=TEMPLATES["list"])
         if path.startswith("/v1/exercise_templates/"):
@@ -150,10 +153,11 @@ def test_prs_epley_with_previous_period(hevy_server):
     result = json.loads(server.hevy_prs_json(weeks=2, now=NOW))
     prs = {p["exercise"]: p for p in result["prs"]}
 
-    # Sorted by muscle group, then name; plank (no load) and nordic (0 kg) are skipped.
+    # Heaviest e1RM first; plank (no load) and nordic (0 kg) are skipped.
     assert list(prs) == [
-        "Bench Press (Barbell)", "Squat (Barbell)", "Overhead Press (Barbell)", "Triceps Pushdown",
+        "Squat (Barbell)", "Bench Press (Barbell)", "Overhead Press (Barbell)", "Triceps Pushdown",
     ]
+    assert "best_e1rm_lb" not in prs["Squat (Barbell)"]
 
     bench = prs["Bench Press (Barbell)"]
     # 80 x (1 + 8/30) = 101.33 beats 77.5x8 (98.2) and the 80x6 failure set (96.0).
@@ -202,7 +206,7 @@ def test_bad_key_error_never_contains_key(hevy_server):
 def test_client_has_no_write_methods(hevy_server):
     server, _ = hevy_server
     public = {n for n in dir(server.hevy.HevyClient) if not n.startswith("_")}
-    assert public == {"workouts_since", "exercise_templates", "exercise_template"}
+    assert public == {"workouts_since", "exercise_templates", "exercise_template", "weight_unit"}
 
 
 def test_list_metrics_mentions_hevy_when_configured(hevy_server):
@@ -242,3 +246,33 @@ def test_explicit_local_tz_beats_phone_offset(tmp_data_dir: Path, monkeypatch):
     ])
     monkeypatch.setenv("LOCAL_TZ", "Europe/Berlin")
     assert json.loads(server.hevy_workouts_json(days=7, now=NOW))["timezone"] == "Europe/Berlin"
+
+
+def test_kg_user_gets_no_lb_fields_but_gets_equipment(hevy_server):
+    server, _ = hevy_server
+    result = json.loads(server.hevy_workouts_json(days=7, now=NOW))
+    assert result["weight_unit"] == "kg"
+    push = result["workouts"][1]
+    assert "tonnage_lb" not in push
+    assert all("weight_lb" not in s for e in push["exercises"] for s in e["sets"])
+    assert push["exercises"][0]["equipment"] == "barbell"
+    assert push["exercises"][4]["equipment"] == "machine"
+
+
+def test_lbs_user_gets_pounds_alongside_kg(hevy_server):
+    server, _ = hevy_server
+    fake = FakeHevy(unit="lbs")
+    server._hevy_client = server.hevy.HevyClient(API_KEY, transport=httpx.MockTransport(fake))
+    result = json.loads(server.hevy_workouts_json(days=7, now=NOW))
+    assert result["weight_unit"] == "lbs"
+    push = result["workouts"][1]
+    # 80 kg = 176.37 lb -> nearest 0.5 lb; kg stays exactly as Hevy stored it.
+    assert push["exercises"][0]["sets"][1] == {"set_type": "normal", "weight_lb": 176.5, "weight_kg": 80, "reps": 8, "rpe": 8}
+    assert push["tonnage_lb"] == 7374  # 3345 kg
+    vol = json.loads(server.hevy_volume_json(weeks=1, now=NOW))["weeks"][0]
+    assert vol["tonnage_lb"] == round(4845 * 2.20462)
+    prs = {p["exercise"]: p for p in json.loads(server.hevy_prs_json(weeks=2, now=NOW))["prs"]}
+    assert prs["Bench Press (Barbell)"]["best_e1rm_lb"] == 223.5
+    assert prs["Bench Press (Barbell)"]["set"]["weight_lb"] == 176.5
+    # The unit is looked up once and cached.
+    assert sum(r.url.path == "/v1/user/info" for r in fake.requests) == 1
