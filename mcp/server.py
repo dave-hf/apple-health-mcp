@@ -17,6 +17,7 @@ import uvicorn
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
+import hae_workouts
 import hevy
 
 load_dotenv(os.environ.get("DOTENV_PATH", "/opt/health/.env"))
@@ -331,6 +332,11 @@ def list_metrics() -> str:
 def _other_sources() -> str:
     """Footer for list_metrics naming data that lives outside the CSV metrics."""
     lines = []
+    sessions = hae_workouts.load_raw(DATA_DIR)
+    if sessions:
+        lines.append(
+            f"- Apple Health workout sessions ({len(sessions)} stored, with heart-rate zones): get_workouts"
+        )
     if os.getenv("HEVY_API_KEY"):
         lines.append(
             "- Hevy strength training (live from the Hevy API): get_hevy_workouts, get_hevy_volume, get_hevy_prs"
@@ -553,6 +559,52 @@ def get_baselines(days: int = 30) -> str:
         indent=2,
         default=str,
     )
+
+
+# --- Apple Health workout sessions ------------------------------------------
+
+
+def workouts_json(days: int = 14, now: datetime | None = None) -> str:
+    days = _clamp(days, 1, 365)
+    tz = hevy.local_tz()
+    now = (now or datetime.now(tz)).astimezone(tz)
+    cutoff = _local_midnight(now.date() - timedelta(days=days - 1), tz)
+    hr_max = hae_workouts.max_hr()
+    records = []
+    for w in hae_workouts.load_raw(DATA_DIR):
+        start = hae_workouts.parse_time(w.get("start"), tz)
+        if start is None or start < cutoff:
+            continue
+        records.append(hae_workouts.summarize(w, hr_max, tz))
+    records.sort(key=lambda r: r.get("start") or "")
+    return json.dumps(
+        {
+            "workouts": records,
+            "days_requested": days,
+            "sessions_returned": len(records),
+            "max_hr": hr_max,
+            "zones": hae_workouts.zone_bpm_ranges(hr_max),
+        },
+        indent=2,
+    )
+
+
+@mcp.tool()
+def get_workouts(days: int = 14) -> str:
+    """Apple Health workout sessions (runs, rides, walks, gym...) with heart-rate zones.
+
+    Covers the last N calendar days (``days=1`` = today), oldest first, so
+    the last record is the most recent session. Per session: ``date``,
+    ``type`` (e.g. "Outdoor Run"), ``location``, ``start`` / ``end`` (local
+    ISO time), ``duration_min``, ``active_kcal``, ``distance_km``,
+    ``avg_hr``, ``max_hr``, ``hr_minutes`` (minutes covered by HR samples),
+    ``zone2_min`` (minutes at 60-70% of max HR), ``zones_min`` and
+    ``zones_pct`` (``below_z1``, ``z1``..``z5``). Zones are % of
+    ``max_hr`` (server setting MAX_HR); the response's ``zones`` field
+    gives each zone's bpm range. Sessions without per-minute HR data have
+    null zone fields. Strength-set detail lives in ``get_hevy_workouts``.
+    """
+    return workouts_json(days)
 
 
 # --- Daily report read/write tools ------------------------------------------

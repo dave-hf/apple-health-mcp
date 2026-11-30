@@ -6,10 +6,11 @@ and serves it to [Claude](https://claude.ai) (or any MCP client) over a remote
 
 ```
 iPhone (Health Auto Export, Premium)
-        │  HTTPS POST · daily · "Since Last Sync" · CSV
-        ▼
-https://health.example.com/ingest          (FastAPI)
-        │  writes /opt/health/data/health_YYYYMMDD_HHMMSS.csv
+        │  HTTPS POST · "Since Last Sync"
+        │  metrics → CSV          workouts → JSON
+        ▼                         ▼
+https://health.example.com/ingest  ·  /ingest/workouts      (FastAPI)
+        │  writes /opt/health/data/health_*.csv · workouts_*.json
         ▼
 https://mcp.example.com/mcp/<TOKEN>        (FastMCP, Streamable HTTP)
         │
@@ -25,9 +26,10 @@ Apple Health data — without uploading anything to a third-party service.
 
 ## Features
 
-Sixteen MCP tools — five return compact JSON daily records, three read your
-Hevy strength log, two read/write a persisted daily HEALTH REPORT, and six raw
-tools remain as the escape hatch.
+Seventeen MCP tools — five return compact JSON daily records, one returns
+workout sessions with heart-rate zones, three read your Hevy strength log, two
+read/write a persisted daily HEALTH REPORT, and six raw tools remain as the
+escape hatch.
 
 **Structured (one record per day per domain, JSON):**
 
@@ -38,6 +40,12 @@ tools remain as the escape hatch.
 | `get_daily_vitals` | Heart-rate min/max/avg, resting HR, HRV, respiratory rate, blood-oxygen — aggregated per day — plus an overnight CGM glucose profile (mean/min/max, % time in 3.9–7.8 mmol/L, sample count over 22:00–08:00, keyed to the wake date). | 14 days |
 | `get_daily_nutrition` | Food-log totals per day (dietary energy, carbs, protein, fat, fiber, sugar, caffeine, water, alcohol) plus meal timing (`meals_logged`, `first_meal_time`, `last_meal_time`, `last_meal_kj`) so a late meal can be paired with the following night's glucose profile. Days with no log are omitted. | 14 days |
 | `get_baselines` | p10/p50/p90 + yesterday + 7d-vs-30d trend for every headline metric. | 30 days |
+
+**Workout sessions — Apple Health (optional, needs the Workouts automation in step 5b):**
+
+| Tool | Description | Default window |
+| --- | --- | --- |
+| `get_workouts` | One record per session (run, ride, walk, strength…): type, start/end, duration, active kcal, distance, avg/max HR, and minutes + % in HR zones computed from the per-minute HR samples, with `zone2_min` called out. Zones are % of `MAX_HR` (default 186): Z1 50–60 %, **Z2 60–70 %**, Z3 70–80 %, Z4 80–90 %, Z5 ≥ 90 %; the response lists each zone's bpm range. `days=1` = today. | 14 calendar days |
 
 **Strength training — Hevy (optional, read-only):**
 
@@ -86,6 +94,7 @@ apple-health-mcp/
 ├── ingest/main.py             FastAPI ingest service (port 8001)
 ├── mcp/server.py              FastMCP MCP server     (port 8002)
 ├── mcp/hevy.py                Read-only Hevy API client + volume / e1RM math
+├── mcp/hae_workouts.py        Workout-session loader + HR-zone math
 ├── requirements.txt           Pinned Python dependencies
 ├── .env.example               Template for the shared secret + data + reports paths
 ├── deploy/
@@ -102,7 +111,9 @@ apple-health-mcp/
     ├── test_loader.py
     ├── test_smart_tools.py
     ├── test_report_tools.py
-    └── test_hevy.py           (Hevy API mocked with fixture JSON)
+    ├── test_hevy.py           (Hevy API mocked with fixture JSON)
+    ├── test_workouts.py       (HAE Workouts JSON fixtures, zone math)
+    └── test_ingest.py
 ```
 
 Both Python services share a single virtualenv in production; the file layout
@@ -141,7 +152,7 @@ sudo chown -R www:www /opt/health   # match the user your supervisor unit runs a
 
 # Copy the source files
 sudo cp ingest/main.py  /opt/health/ingest/main.py
-sudo cp mcp/server.py mcp/hevy.py /opt/health/mcp/
+sudo cp mcp/server.py mcp/hevy.py mcp/hae_workouts.py /opt/health/mcp/
 
 # Create the shared .env (chmod 600 — it holds the bearer token)
 sudo cp .env.example /opt/health/.env
@@ -234,6 +245,32 @@ Open the app, go to **Automations**, and add a REST API automation:
 Tap **Run Now** once to push your historical data. The first run can be a few
 MB and may take a few seconds.
 
+### 5b. iPhone — Workouts automation (optional, for `get_workouts`)
+
+Workouts are a separate data type in Health Auto Export, so they need a second
+REST API automation (**Automations → + → REST API**):
+
+| Field | Value |
+| --- | --- |
+| URL | `https://health.example.com/ingest/workouts` |
+| HTTP method | `POST` |
+| Headers | `Authorization: Bearer <your token>` |
+| Data Type | `Workouts` (all workout types selected) |
+| Export Format | `JSON` |
+| Export Version | `Version 2` |
+| Include Workout Metrics | `ON`, Time Grouping `Minutes` |
+| Include Route Data | `OFF` (routes are discarded anyway) |
+| Date range | `Since Last Sync` |
+| Sync cadence | as often as you like, e.g. every hour — a run then shows up within the hour |
+
+Tap **Run Now**, then `ls /opt/health/data/workouts_*.json` on the server
+should show a file. Exports may overlap; sessions are deduplicated by workout
+id. If the automation was accidentally pointed at `/ingest`, Workouts JSON is
+recognised there too and stored the same way.
+
+Set your maximum heart rate in `/opt/health/.env` (`MAX_HR=186` is the
+default) and restart `health-mcp`.
+
 ### 6. Claude — add the connector
 
 In Claude (web or iOS): **Settings → Connectors → Add custom connector**
@@ -298,6 +335,8 @@ updating the URL in both Health Auto Export and the Claude connector.
 | `421 Misdirected Request` from MCP | HTTP/2 enabled on the MCP vhost. | Remove `http2` from `listen 443 ssl` for the MCP server block. |
 | `Missing column ... 'Date/Time'` | A CSV is wrapped in a multipart envelope. | Already handled by `_read_csv_tolerant`; if you see it, check the file is actually CSV-shaped. |
 | Tools return *"No health data available yet."* | No CSVs in `DATA_DIR`. | Confirm Health Auto Export has run successfully. |
+| `get_workouts` returns no sessions | No `workouts_*.json` in `DATA_DIR`. | Set up the Workouts automation (step 5b) and tap **Run Now**. |
+| `zone2_min` is `null` for a session | The export had no `heartRateData` for it (e.g. logged without a watch). | Nothing to fix; avg/max HR still come from the session summary when present. |
 | Connector shows zero tools | Server unreachable, wrong path, or DNS-rebinding rejection. | Check `error.log`; confirm `mcp.settings.transport_security.enable_dns_rebinding_protection = False`. |
 
 Useful commands:
@@ -320,7 +359,7 @@ Things on the wishlist (PRs welcome):
 - **Storage rollup** — append each ingested CSV into a single Parquet (or
   DuckDB) file and dedupe by `Date/Time` at write time.
 - **More tools** — trends/regressions, period-over-period comparisons,
-  workouts, anomaly detection, recovery score.
+  anomaly detection, recovery score.
 - **Health check** on the MCP server (`GET /healthz`) plus a freshness alert
   when no CSV has arrived in 48 hours.
 - **Structured logging** for both services with a request id.
