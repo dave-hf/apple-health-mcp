@@ -37,6 +37,10 @@ _WORKOUT_TTL_S = 120
 E1RM_MAX_REPS = 12
 
 WARMUP = "warmup"
+# Hevy tags treadmill, bike, rowing etc. with the "cardio" muscle group. They
+# are not strength sets, so they are left out of working-set counts and
+# reported as minutes instead.
+CARDIO = "cardio"
 
 
 class HevyError(Exception):
@@ -208,20 +212,29 @@ def _tonnage(sets) -> float:
     return sum(float(s.get("weight_kg") or 0) * float(s.get("reps") or 0) for s in sets)
 
 
+def _cardio_seconds(sets) -> float:
+    return sum(float(s.get("duration_seconds") or 0) for s in sets)
+
+
 def summarize_workout(w: dict, templates: dict[str, dict], tz: tzinfo) -> dict:
     start = parse_ts(w.get("start_time"))
     end = parse_ts(w.get("end_time"))
     exercises = []
     working_sets = 0
     tonnage = 0.0
+    cardio_s = 0.0
     for ex in sorted(w.get("exercises") or [], key=lambda e: e.get("index", 0)):
         sets = sorted(ex.get("sets") or [], key=lambda s: s.get("index", 0))
-        working = [s for s in sets if _is_working(s)]
-        working_sets += len(working)
-        tonnage += _tonnage(working)
+        muscle = _muscle(templates, ex)
+        if muscle == CARDIO:
+            cardio_s += _cardio_seconds(sets)
+        else:
+            working = [s for s in sets if _is_working(s)]
+            working_sets += len(working)
+            tonnage += _tonnage(working)
         rec = {
             "name": ex.get("title"),
-            "primary_muscle_group": _muscle(templates, ex),
+            "primary_muscle_group": muscle,
             "sets": [_set_record(s) for s in sets],
         }
         if ex.get("superset_id") is not None:
@@ -237,6 +250,7 @@ def summarize_workout(w: dict, templates: dict[str, dict], tz: tzinfo) -> dict:
         "duration_min": round((end - start).total_seconds() / 60, 1) if start and end else None,
         "working_sets": working_sets,
         "tonnage_kg": round(tonnage, 1),
+        "cardio_min": round(cardio_s / 60, 1),
         "exercises": exercises,
     }
     if w.get("description"):
@@ -257,14 +271,15 @@ def weekly_volume(workouts: list[dict], templates: dict[str, dict], tz: tzinfo, 
     """Working sets per primary muscle group and tonnage per ISO week.
 
     Returns one record per week (oldest first) for the ``weeks`` most recent
-    ISO weeks including the current, possibly partial, one. Warm-up sets are
-    excluded from both set counts and tonnage. Each week after the first
+    ISO weeks including the current, possibly partial, one. Warm-up sets and
+    cardio exercises are excluded from set counts and tonnage; cardio is
+    reported as ``cardio_min``. Each week after the first
     carries ``change_vs_prev_week``: the difference in working sets per
     muscle group against the week before.
     """
     current = week_start(today)
     starts = [current - timedelta(weeks=i) for i in range(weeks - 1, -1, -1)]
-    buckets = {s: {"sets": defaultdict(int), "tonnage": 0.0, "workouts": 0} for s in starts}
+    buckets = {s: {"sets": defaultdict(int), "tonnage": 0.0, "workouts": 0, "cardio_s": 0.0} for s in starts}
     for w in workouts:
         start = parse_ts(w.get("start_time"))
         if start is None:
@@ -274,9 +289,13 @@ def weekly_volume(workouts: list[dict], templates: dict[str, dict], tz: tzinfo, 
             continue
         b["workouts"] += 1
         for ex in w.get("exercises") or []:
+            muscle = _muscle(templates, ex)
+            if muscle == CARDIO:
+                b["cardio_s"] += _cardio_seconds(ex.get("sets") or [])
+                continue
             working = [s for s in ex.get("sets") or [] if _is_working(s)]
             if working:
-                b["sets"][_muscle(templates, ex)] += len(working)
+                b["sets"][muscle] += len(working)
             b["tonnage"] += _tonnage(working)
 
     records = []
@@ -292,6 +311,7 @@ def weekly_volume(workouts: list[dict], templates: dict[str, dict], tz: tzinfo, 
             "working_sets_total": sum(sets.values()),
             "working_sets_by_muscle": sets,
             "tonnage_kg": round(b["tonnage"], 1),
+            "cardio_min": round(b["cardio_s"] / 60, 1),
         }
         if prev is not None:
             muscles = sorted(set(sets) | set(prev))

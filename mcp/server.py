@@ -786,7 +786,8 @@ def hevy_volume_json(weeks: int = 4, now: datetime | None = None) -> str:
         {
             "weeks": hevy.weekly_volume(workouts, templates, tz, weeks, now.date()),
             "weeks_requested": weeks,
-            "notes": "Working sets exclude warm-ups; muscle group = the exercise's primary muscle; "
+            "notes": "Working sets exclude warm-ups and cardio exercises (reported as cardio_min); "
+            "muscle group = the exercise's primary muscle; "
             "tonnage = sum of weight_kg x reps over working sets.",
         },
         indent=2,
@@ -822,8 +823,8 @@ async def get_hevy_workouts(days: int = 7) -> str:
 
     ``days=1`` means today only (local time). One record per workout,
     oldest first: ``date``, ``title``, ``start`` / ``end`` (local ISO time),
-    ``duration_min``, ``working_sets`` and ``tonnage_kg`` (warm-ups
-    excluded), and ``exercises[]`` with ``name``, ``primary_muscle_group``
+    ``duration_min``, ``working_sets`` and ``tonnage_kg`` (warm-ups and
+    cardio excluded), ``cardio_min`` (treadmill, bike...), and ``exercises[]`` with ``name``, ``primary_muscle_group``
     and ``sets[]`` of ``{set_type (warmup|normal|failure|dropset),
     weight_kg, reps, rpe, duration_s, distance_m}`` — null fields are
     omitted. Read-only.
@@ -837,8 +838,8 @@ async def get_hevy_volume(weeks: int = 4) -> str:
 
     One record per week, oldest first, the last one being the current
     (``partial``) week: ``working_sets_by_muscle`` (warm-ups excluded,
-    grouped by each exercise's primary muscle group),
-    ``working_sets_total``, ``tonnage_kg``, ``workouts`` and
+    grouped by each exercise's primary muscle group; cardio excluded),
+    ``working_sets_total``, ``tonnage_kg``, ``cardio_min``, ``workouts`` and
     ``change_vs_prev_week`` (set-count difference per muscle group vs the
     week before; unchanged groups omitted). Read-only.
     """

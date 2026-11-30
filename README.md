@@ -58,7 +58,7 @@ lists for 2 min. Times are converted to `LOCAL_TZ`.
 | Tool | Description | Default window |
 | --- | --- | --- |
 | `get_hevy_workouts` | Every workout in full: date, title, start/end, duration, working sets, tonnage, and each exercise with primary muscle group and every set (`set_type` warmup/normal/failure/dropset, `weight_kg`, `reps`, `rpe`, `duration_s`, `distance_m`). `days=1` = today. | 7 calendar days |
-| `get_hevy_volume` | Working sets (warm-ups excluded) per primary muscle group per ISO week, total tonnage, and set-count change vs the previous week. | 4 ISO weeks |
+| `get_hevy_volume` | Working sets (warm-ups and cardio excluded) per primary muscle group per ISO week, total tonnage, cardio minutes, and set-count change vs the previous week. | 4 ISO weeks |
 | `get_hevy_prs` | Best estimated 1RM (Epley, working sets of 1–12 reps) per exercise with the date and set that produced it, and change vs the preceding period of equal length. | 12 weeks |
 
 **Daily HEALTH REPORT (read/write):**

@@ -148,6 +148,25 @@
         "custom_metric": null
        }
       ]
+     },
+     {
+      "index": 4,
+      "title": "Treadmill",
+      "notes": null,
+      "exercise_template_id": "TREAD",
+      "superset_id": null,
+      "sets": [
+       {
+        "index": 0,
+        "type": "normal",
+        "weight_kg": null,
+        "reps": null,
+        "distance_meters": 1500,
+        "duration_seconds": 600,
+        "rpe": null,
+        "custom_metric": null
+       }
+      ]
      }
     ]
    },
