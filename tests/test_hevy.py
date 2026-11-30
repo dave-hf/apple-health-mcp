@@ -79,8 +79,11 @@ def test_workouts_today_and_week_with_full_set_detail(hevy_server):
     assert push["end"] == "2026-11-27T19:05+01:00"
     assert push["duration_min"] == 65.0
     assert push["description"] == "Felt strong"
-    # Working sets: bench 3 + OHP 2 + pushdown 3 + plank 1; warm-up excluded.
+    # Working sets: bench 3 + OHP 2 + pushdown 3 + plank 1; warm-up and treadmill excluded.
     assert push["working_sets"] == 9
+    assert push["cardio_min"] == 10.0
+    assert push["exercises"][4]["primary_muscle_group"] == "cardio"
+    assert push["exercises"][4]["sets"] == [{"set_type": "normal", "duration_s": 600, "distance_m": 1500}]
     # 80x8 + 80x8 + 80x6 + 50x5x2 + 30x12 + 20x10 + 35x15
     assert push["tonnage_kg"] == 3345.0
 
@@ -122,7 +125,9 @@ def test_weekly_volume_per_muscle_and_week_over_week(hevy_server):
     assert w48["working_sets_by_muscle"] == {
         "quadriceps": 3, "chest": 3, "triceps": 3, "shoulders": 2, "abdominals": 1, "hamstrings": 1,
     }
-    assert w48["working_sets_total"] == 13
+    assert w48["working_sets_total"] == 13  # the 10-min treadmill is not a working set
+    assert w48["cardio_min"] == 10.0
+    assert w47["cardio_min"] == 0.0
     assert w48["tonnage_kg"] == 4845.0
     assert w48["workouts"] == 2
     assert w48["change_vs_prev_week"] == {"abdominals": 1, "hamstrings": 1, "quadriceps": 3, "triceps": 3}
