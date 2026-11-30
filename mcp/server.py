@@ -564,9 +564,23 @@ def get_baselines(days: int = 30) -> str:
 # --- Apple Health workout sessions ------------------------------------------
 
 
+def local_tz():
+    """Timezone for "today" and week boundaries in the workout tools.
+
+    1. ``LOCAL_TZ`` if set (a fixed IANA zone; overrides everything).
+    2. Otherwise the UTC offset of the most recent Apple Health workout, i.e.
+       wherever the phone was last — follows the user when they travel.
+    3. Otherwise the server's own timezone.
+    """
+    if os.getenv("LOCAL_TZ"):
+        return hevy.local_tz()
+    return hae_workouts.latest_offset(DATA_DIR) or hevy.local_tz()
+
+
+
 def workouts_json(days: int = 14, now: datetime | None = None) -> str:
     days = _clamp(days, 1, 365)
-    tz = hevy.local_tz()
+    tz = local_tz()
     now = (now or datetime.now(tz)).astimezone(tz)
     cutoff = _local_midnight(now.date() - timedelta(days=days - 1), tz)
     hr_max = hae_workouts.max_hr()
@@ -751,7 +765,7 @@ def hevy_workouts_json(days: int = 7, now: datetime | None = None) -> str:
     if _get_hevy_client() is None:
         return _HEVY_NOT_CONFIGURED
     days = _clamp(days, 1, 365)
-    tz = hevy.local_tz()
+    tz = local_tz()
     now = (now or datetime.now(tz)).astimezone(tz)
     cutoff = _local_midnight(now.date() - timedelta(days=days - 1), tz)
     try:
@@ -775,7 +789,7 @@ def hevy_volume_json(weeks: int = 4, now: datetime | None = None) -> str:
     if _get_hevy_client() is None:
         return _HEVY_NOT_CONFIGURED
     weeks = _clamp(weeks, 1, 52)
-    tz = hevy.local_tz()
+    tz = local_tz()
     now = (now or datetime.now(tz)).astimezone(tz)
     first_week = hevy.week_start(now.date()) - timedelta(weeks=weeks - 1)
     try:
@@ -798,7 +812,7 @@ def hevy_prs_json(weeks: int = 12, now: datetime | None = None) -> str:
     if _get_hevy_client() is None:
         return _HEVY_NOT_CONFIGURED
     weeks = _clamp(weeks, 1, 52)
-    tz = hevy.local_tz()
+    tz = local_tz()
     now = (now or datetime.now(tz)).astimezone(tz)
     try:
         workouts, templates = _hevy_fetch(now - timedelta(weeks=2 * weeks))

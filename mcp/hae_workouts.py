@@ -31,7 +31,7 @@ import json
 import math
 import os
 import pathlib
-from datetime import datetime, tzinfo
+from datetime import UTC, datetime, tzinfo
 from statistics import median
 
 DEFAULT_MAX_HR = 186
@@ -119,6 +119,21 @@ def load_raw(data_dir: pathlib.Path) -> list[dict]:
     workouts = list(by_key.values())
     _cache = (sig, workouts)
     return workouts
+
+
+def latest_offset(data_dir: pathlib.Path) -> tzinfo | None:
+    """UTC offset the phone used for its most recent workout, or None.
+
+    Health Auto Export writes every workout time with the phone's current
+    offset (e.g. ``-0500``), so the newest session tells us the timezone the
+    user is in now — it follows them when they travel.
+    """
+    latest = None
+    for w in load_raw(data_dir):
+        start = parse_time(w.get("start"), UTC)
+        if start is not None and (latest is None or start > latest):
+            latest = start
+    return latest.tzinfo if latest is not None else None
 
 
 # --- Per-session math --------------------------------------------------------

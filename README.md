@@ -53,7 +53,8 @@ Live calls to the [Hevy public API](https://api.hevyapp.com/docs) when
 `HEVY_API_KEY` is set. The client only issues `GET` requests: nothing can be
 created, edited or deleted in your Hevy account. Exercise templates (used to
 map each exercise to its primary muscle group) are cached for 24 h, workout
-lists for 2 min. Times are converted to `LOCAL_TZ`.
+lists for 2 min. Hevy reports times in UTC; they are shown in your local
+zone, which follows your phone automatically (see `LOCAL_TZ` below).
 
 | Tool | Description | Default window |
 | --- | --- | --- |
@@ -269,7 +270,11 @@ id. If the automation was accidentally pointed at `/ingest`, Workouts JSON is
 recognised there too and stored the same way.
 
 Set your maximum heart rate in `/opt/health/.env` (`MAX_HR=186` is the
-default) and restart `health-mcp`.
+default) and restart `health-mcp`. Max HR is the highest rate your heart
+reaches at an all-out effort, and every zone is a percentage of it, so a
+value that is too low pushes easy work into higher zones. The best source is
+the highest *sustained* reading in your own data (several minutes at that
+level, not a one-off spike); `220 − age` is only a rough population average.
 
 ### 6. Claude — add the connector
 
@@ -291,8 +296,13 @@ The connector should resolve and list all the tools.
 
    ```bash
    HEVY_API_KEY=<your key>
-   LOCAL_TZ=Europe/Berlin   # optional; defaults to the server's timezone
    ```
+
+   Timezone: with `LOCAL_TZ` unset, "today" and week boundaries follow the
+   UTC offset of your most recent Apple Health workout, so they move with you
+   when you travel (needs the Workouts automation from step 5b; otherwise the
+   server's timezone is used). Set `LOCAL_TZ=<IANA zone>` only to pin one
+   zone permanently.
 
 3. Restart the MCP service: `sudo supervisorctl restart health-mcp`.
 
