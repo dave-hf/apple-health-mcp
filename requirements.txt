@@ -1,6 +1,8 @@
 # Pinned to the versions deployed on the reference VPS (Python 3.12).
 fastapi==0.136.1
 uvicorn==0.46.0
+httpx==0.28.1
+anyio==4.13.0
 mcp==1.27.1
 pandas==3.0.2
 python-dotenv==1.2.2

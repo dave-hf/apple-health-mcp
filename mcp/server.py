@@ -11,10 +11,13 @@ import pathlib
 import re
 from datetime import datetime, timedelta
 
+import anyio
 import pandas as pd
 import uvicorn
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
+
+import hevy
 
 load_dotenv(os.environ.get("DOTENV_PATH", "/opt/health/.env"))
 TOKEN = os.getenv("HEALTH_TOKEN")
@@ -318,10 +321,23 @@ def _format_records(records: list[dict], days_requested: int) -> str:
 def list_metrics() -> str:
     """List all available health metrics that have data."""
     df = load_all_csv()
+    extra = _other_sources()
     if df.empty:
-        return "No health data available yet."
+        return "No health data available yet." + (f"\n\n{extra}" if extra else "")
     cols = [c for c in df.columns if c != "Date/Time" and df[c].notna().any()]
-    return "\n".join(cols)
+    return "\n".join(cols) + (f"\n\n{extra}" if extra else "")
+
+
+def _other_sources() -> str:
+    """Footer for list_metrics naming data that lives outside the CSV metrics."""
+    lines = []
+    if os.getenv("HEVY_API_KEY"):
+        lines.append(
+            "- Hevy strength training (live from the Hevy API): get_hevy_workouts, get_hevy_volume, get_hevy_prs"
+        )
+    if not lines:
+        return ""
+    return "Other sources (use the dedicated tools):\n" + "\n".join(lines)
 
 
 @mcp.tool()
@@ -634,6 +650,160 @@ def get_health_report(date: str | None = None, max_age_days: int = 7) -> str:
     return json.dumps(
         {"date": latest_day.isoformat(), "content": latest_path.read_text(encoding="utf-8")}
     )
+
+
+# --- Hevy strength training (read-only) --------------------------------------
+#
+# Live calls to the Hevy public API. Only GET requests are issued (see
+# hevy.py). Network I/O runs in a worker thread so a multi-page fetch does
+# not block other MCP requests on the event loop.
+
+_hevy_client: hevy.HevyClient | None = None
+
+
+def _get_hevy_client() -> hevy.HevyClient | None:
+    global _hevy_client
+    if _hevy_client is None:
+        key = os.getenv("HEVY_API_KEY")
+        if not key:
+            return None
+        _hevy_client = hevy.HevyClient(key)
+    return _hevy_client
+
+
+_HEVY_NOT_CONFIGURED = json.dumps({"error": "Hevy is not configured on this server (HEVY_API_KEY unset)."})
+
+
+def _local_midnight(d, tz) -> datetime:
+    return datetime.combine(d, datetime.min.time(), tzinfo=tz)
+
+
+def _clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(int(value), high))
+
+
+def _hevy_fetch(cutoff: datetime) -> tuple[list[dict], dict[str, dict]]:
+    client = _get_hevy_client()
+    workouts = hevy.get_workouts(client, cutoff)
+    needed = {
+        ex.get("exercise_template_id")
+        for w in workouts
+        for ex in w.get("exercises") or []
+        if ex.get("exercise_template_id")
+    }
+    templates = hevy.get_templates(client, needed) if needed else {}
+    return workouts, templates
+
+
+def hevy_workouts_json(days: int = 7, now: datetime | None = None) -> str:
+    if _get_hevy_client() is None:
+        return _HEVY_NOT_CONFIGURED
+    days = _clamp(days, 1, 365)
+    tz = hevy.local_tz()
+    now = (now or datetime.now(tz)).astimezone(tz)
+    cutoff = _local_midnight(now.date() - timedelta(days=days - 1), tz)
+    try:
+        workouts, templates = _hevy_fetch(cutoff)
+    except hevy.HevyError as exc:
+        return json.dumps({"error": str(exc)})
+    records = [hevy.summarize_workout(w, templates, tz) for w in workouts]
+    records.sort(key=lambda r: r["start"] or "")
+    return json.dumps(
+        {
+            "workouts": records,
+            "days_requested": days,
+            "workouts_returned": len(records),
+            "timezone": str(tz),
+        },
+        indent=2,
+    )
+
+
+def hevy_volume_json(weeks: int = 4, now: datetime | None = None) -> str:
+    if _get_hevy_client() is None:
+        return _HEVY_NOT_CONFIGURED
+    weeks = _clamp(weeks, 1, 52)
+    tz = hevy.local_tz()
+    now = (now or datetime.now(tz)).astimezone(tz)
+    first_week = hevy.week_start(now.date()) - timedelta(weeks=weeks - 1)
+    try:
+        workouts, templates = _hevy_fetch(_local_midnight(first_week, tz))
+    except hevy.HevyError as exc:
+        return json.dumps({"error": str(exc)})
+    return json.dumps(
+        {
+            "weeks": hevy.weekly_volume(workouts, templates, tz, weeks, now.date()),
+            "weeks_requested": weeks,
+            "notes": "Working sets exclude warm-ups; muscle group = the exercise's primary muscle; "
+            "tonnage = sum of weight_kg x reps over working sets.",
+        },
+        indent=2,
+    )
+
+
+def hevy_prs_json(weeks: int = 12, now: datetime | None = None) -> str:
+    if _get_hevy_client() is None:
+        return _HEVY_NOT_CONFIGURED
+    weeks = _clamp(weeks, 1, 52)
+    tz = hevy.local_tz()
+    now = (now or datetime.now(tz)).astimezone(tz)
+    try:
+        workouts, templates = _hevy_fetch(now - timedelta(weeks=2 * weeks))
+    except hevy.HevyError as exc:
+        return json.dumps({"error": str(exc)})
+    records = hevy.estimate_prs(workouts, templates, tz, weeks, now)
+    return json.dumps(
+        {
+            "prs": records,
+            "weeks_requested": weeks,
+            "method": f"Epley e1RM = weight x (1 + reps/30); singles count at face value; "
+            f"working sets with 1-{hevy.E1RM_MAX_REPS} reps only. prev_* = best in the "
+            f"{weeks} weeks before the current period.",
+        },
+        indent=2,
+    )
+
+
+@mcp.tool()
+async def get_hevy_workouts(days: int = 7) -> str:
+    """Hevy strength workouts in full detail for the last N calendar days.
+
+    ``days=1`` means today only (local time). One record per workout,
+    oldest first: ``date``, ``title``, ``start`` / ``end`` (local ISO time),
+    ``duration_min``, ``working_sets`` and ``tonnage_kg`` (warm-ups
+    excluded), and ``exercises[]`` with ``name``, ``primary_muscle_group``
+    and ``sets[]`` of ``{set_type (warmup|normal|failure|dropset),
+    weight_kg, reps, rpe, duration_s, distance_m}`` — null fields are
+    omitted. Read-only.
+    """
+    return await anyio.to_thread.run_sync(hevy_workouts_json, days)
+
+
+@mcp.tool()
+async def get_hevy_volume(weeks: int = 4) -> str:
+    """Weekly training volume from Hevy for the last N ISO weeks (Mon-Sun).
+
+    One record per week, oldest first, the last one being the current
+    (``partial``) week: ``working_sets_by_muscle`` (warm-ups excluded,
+    grouped by each exercise's primary muscle group),
+    ``working_sets_total``, ``tonnage_kg``, ``workouts`` and
+    ``change_vs_prev_week`` (set-count difference per muscle group vs the
+    week before; unchanged groups omitted). Read-only.
+    """
+    return await anyio.to_thread.run_sync(hevy_volume_json, weeks)
+
+
+@mcp.tool()
+async def get_hevy_prs(weeks: int = 12) -> str:
+    """Best estimated 1RM (Epley) per exercise over the last N weeks, from Hevy.
+
+    For each exercise trained in the period: ``best_e1rm_kg``, the ``date``
+    and ``set`` (weight_kg, reps, rpe) that produced it, and
+    ``prev_best_e1rm_kg`` / ``change_kg`` / ``change_pct`` against the
+    preceding N weeks (null when the exercise was not trained then).
+    Only working sets with 1-12 reps are used. Read-only.
+    """
+    return await anyio.to_thread.run_sync(hevy_prs_json, weeks)
 
 
 mcp.settings.streamable_http_path = f"/mcp/{TOKEN}"

@@ -20,3 +20,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["B011"]
+
+[tool.ruff.lint.isort]
+# Sibling modules imported by mcp/server.py (run with mcp/ as the script dir).
+known-first-party = ["hevy", "hae_workouts"]

@@ -25,8 +25,9 @@ Apple Health data — without uploading anything to a third-party service.
 
 ## Features
 
-Thirteen MCP tools — five return compact JSON daily records, two read/write a
-persisted daily HEALTH REPORT, and six raw tools remain as the escape hatch.
+Sixteen MCP tools — five return compact JSON daily records, three read your
+Hevy strength log, two read/write a persisted daily HEALTH REPORT, and six raw
+tools remain as the escape hatch.
 
 **Structured (one record per day per domain, JSON):**
 
@@ -37,6 +38,20 @@ persisted daily HEALTH REPORT, and six raw tools remain as the escape hatch.
 | `get_daily_vitals` | Heart-rate min/max/avg, resting HR, HRV, respiratory rate, blood-oxygen — aggregated per day — plus an overnight CGM glucose profile (mean/min/max, % time in 3.9–7.8 mmol/L, sample count over 22:00–08:00, keyed to the wake date). | 14 days |
 | `get_daily_nutrition` | Food-log totals per day (dietary energy, carbs, protein, fat, fiber, sugar, caffeine, water, alcohol) plus meal timing (`meals_logged`, `first_meal_time`, `last_meal_time`, `last_meal_kj`) so a late meal can be paired with the following night's glucose profile. Days with no log are omitted. | 14 days |
 | `get_baselines` | p10/p50/p90 + yesterday + 7d-vs-30d trend for every headline metric. | 30 days |
+
+**Strength training — Hevy (optional, read-only):**
+
+Live calls to the [Hevy public API](https://api.hevyapp.com/docs) when
+`HEVY_API_KEY` is set. The client only issues `GET` requests: nothing can be
+created, edited or deleted in your Hevy account. Exercise templates (used to
+map each exercise to its primary muscle group) are cached for 24 h, workout
+lists for 2 min. Times are converted to `LOCAL_TZ`.
+
+| Tool | Description | Default window |
+| --- | --- | --- |
+| `get_hevy_workouts` | Every workout in full: date, title, start/end, duration, working sets, tonnage, and each exercise with primary muscle group and every set (`set_type` warmup/normal/failure/dropset, `weight_kg`, `reps`, `rpe`, `duration_s`, `distance_m`). `days=1` = today. | 7 calendar days |
+| `get_hevy_volume` | Working sets (warm-ups excluded) per primary muscle group per ISO week, total tonnage, and set-count change vs the previous week. | 4 ISO weeks |
+| `get_hevy_prs` | Best estimated 1RM (Epley, working sets of 1–12 reps) per exercise with the date and set that produced it, and change vs the preceding period of equal length. | 12 weeks |
 
 **Daily HEALTH REPORT (read/write):**
 
@@ -70,6 +85,7 @@ columns can be queried via `get_metric` even if no dedicated tool wraps them.
 apple-health-mcp/
 ├── ingest/main.py             FastAPI ingest service (port 8001)
 ├── mcp/server.py              FastMCP MCP server     (port 8002)
+├── mcp/hevy.py                Read-only Hevy API client + volume / e1RM math
 ├── requirements.txt           Pinned Python dependencies
 ├── .env.example               Template for the shared secret + data + reports paths
 ├── deploy/
@@ -85,7 +101,8 @@ apple-health-mcp/
 └── tests/
     ├── test_loader.py
     ├── test_smart_tools.py
-    └── test_report_tools.py
+    ├── test_report_tools.py
+    └── test_hevy.py           (Hevy API mocked with fixture JSON)
 ```
 
 Both Python services share a single virtualenv in production; the file layout
@@ -124,7 +141,7 @@ sudo chown -R www:www /opt/health   # match the user your supervisor unit runs a
 
 # Copy the source files
 sudo cp ingest/main.py  /opt/health/ingest/main.py
-sudo cp mcp/server.py   /opt/health/mcp/server.py
+sudo cp mcp/server.py mcp/hevy.py /opt/health/mcp/
 
 # Create the shared .env (chmod 600 — it holds the bearer token)
 sudo cp .env.example /opt/health/.env
@@ -197,7 +214,7 @@ curl -X POST "https://mcp.example.com/mcp/$TOKEN" \
   -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
 ```
 
-The second call should return a JSON list of the six tools.
+The second call should return a JSON list of all the tools.
 
 ### 5. iPhone — Health Auto Export
 
@@ -228,7 +245,23 @@ In Claude (web or iOS): **Settings → Connectors → Add custom connector**
 | Authentication | None *(token is in the URL path)* |
 | Transport | Streamable HTTP |
 
-The connector should resolve and show the six tools.
+The connector should resolve and list all the tools.
+
+### 7. Optional — Hevy strength training
+
+1. In Hevy (Pro required) open **Settings → Developer** and create an API key.
+2. Add it to `/opt/health/.env` (never commit it):
+
+   ```bash
+   HEVY_API_KEY=<your key>
+   LOCAL_TZ=Europe/Berlin   # optional; defaults to the server's timezone
+   ```
+
+3. Restart the MCP service: `sudo supervisorctl restart health-mcp`.
+
+`list_metrics` then lists the three `get_hevy_*` tools under *Other sources*.
+The key is only ever sent in the `api-key` header to `api.hevyapp.com`; it is
+not logged and never appears in tool output or error messages.
 
 ---
 
