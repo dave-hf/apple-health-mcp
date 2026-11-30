@@ -273,5 +273,5 @@ def summarize(w: dict, hr_max: int, tz: tzinfo) -> dict:
         rec["note"] = "No per-minute heart-rate samples in this export; zones unavailable."
     source = w.get("source")
     if isinstance(source, dict) and source.get("name"):
-        rec["source"] = source["name"]
+        rec["source"] = " ".join(source["name"].split())  # normalises non-breaking spaces
     return {k: v for k, v in rec.items() if v is not None or k in ("zone2_min", "zones_min", "zones_pct")}

@@ -585,17 +585,30 @@ def workouts_json(days: int = 14, now: datetime | None = None) -> str:
     cutoff = _local_midnight(now.date() - timedelta(days=days - 1), tz)
     hr_max = hae_workouts.max_hr()
     records = []
+    earliest = None
     for w in hae_workouts.load_raw(DATA_DIR):
         start = hae_workouts.parse_time(w.get("start"), tz)
-        if start is None or start < cutoff:
+        if start is None:
+            continue
+        earliest = start if earliest is None or start < earliest else earliest
+        if start < cutoff:
             continue
         records.append(hae_workouts.summarize(w, hr_max, tz))
     records.sort(key=lambda r: r.get("start") or "")
+    out = {
+        "workouts": records,
+        "days_requested": days,
+        "sessions_returned": len(records),
+        "history_start": earliest.date().isoformat() if earliest else None,
+    }
+    if earliest is not None and earliest > cutoff:
+        out["note"] = (
+            f"Stored Apple Health workouts only go back to {earliest.date().isoformat()}; "
+            "the requested window starts earlier, so older sessions are missing, not absent."
+        )
     return json.dumps(
         {
-            "workouts": records,
-            "days_requested": days,
-            "sessions_returned": len(records),
+            **out,
             "max_hr": hr_max,
             "zones": hae_workouts.zone_bpm_ranges(hr_max),
         },
@@ -613,10 +626,19 @@ def get_workouts(days: int = 14) -> str:
     ISO time), ``duration_min``, ``active_kcal``, ``distance_km``,
     ``avg_hr``, ``max_hr``, ``hr_minutes`` (minutes covered by HR samples),
     ``zone2_min`` (minutes at 60-70% of max HR), ``zones_min`` and
-    ``zones_pct`` (``below_z1``, ``z1``..``z5``). Zones are % of
-    ``max_hr`` (server setting MAX_HR); the response's ``zones`` field
-    gives each zone's bpm range. Sessions without per-minute HR data have
-    null zone fields. Strength-set detail lives in ``get_hevy_workouts``.
+    ``zones_pct`` (``below_z1``, ``z1``..``z5``), ``hr_samples`` (number of
+    HR readings, normally one per minute, so zone minutes are accurate to
+    about +/-1 min) and ``source`` (the app or watch that recorded it).
+    Zones are % of ``max_hr`` (server setting MAX_HR); the response's
+    ``zones`` field gives each zone's bpm range. Sessions without
+    per-minute HR data have null zone fields. ``history_start`` is the
+    oldest stored session; a ``note`` appears when ``days`` reaches past it.
+
+    Hevy writes its workouts into Apple Health too, so a gym session can
+    appear here with ``source`` "Hevy" and ALSO in ``get_hevy_workouts`` —
+    do not add the two together. A watch-recorded strength session and a
+    separately logged Hevy session on the same day are different records.
+    Strength-set detail lives in ``get_hevy_workouts``.
     """
     return workouts_json(days)
 
@@ -748,7 +770,7 @@ def _clamp(value: int, low: int, high: int) -> int:
     return max(low, min(int(value), high))
 
 
-def _hevy_fetch(cutoff: datetime) -> tuple[list[dict], dict[str, dict]]:
+def _hevy_fetch(cutoff: datetime) -> tuple[list[dict], dict[str, dict], bool]:
     client = _get_hevy_client()
     workouts = hevy.get_workouts(client, cutoff)
     needed = {
@@ -758,7 +780,7 @@ def _hevy_fetch(cutoff: datetime) -> tuple[list[dict], dict[str, dict]]:
         if ex.get("exercise_template_id")
     }
     templates = hevy.get_templates(client, needed) if needed else {}
-    return workouts, templates
+    return workouts, templates, hevy.uses_lbs(client)
 
 
 def hevy_workouts_json(days: int = 7, now: datetime | None = None) -> str:
@@ -769,10 +791,10 @@ def hevy_workouts_json(days: int = 7, now: datetime | None = None) -> str:
     now = (now or datetime.now(tz)).astimezone(tz)
     cutoff = _local_midnight(now.date() - timedelta(days=days - 1), tz)
     try:
-        workouts, templates = _hevy_fetch(cutoff)
+        workouts, templates, lbs = _hevy_fetch(cutoff)
     except hevy.HevyError as exc:
         return json.dumps({"error": str(exc)})
-    records = [hevy.summarize_workout(w, templates, tz) for w in workouts]
+    records = [hevy.summarize_workout(w, templates, tz, lbs) for w in workouts]
     records.sort(key=lambda r: r["start"] or "")
     return json.dumps(
         {
@@ -780,6 +802,7 @@ def hevy_workouts_json(days: int = 7, now: datetime | None = None) -> str:
             "days_requested": days,
             "workouts_returned": len(records),
             "timezone": str(tz),
+            "weight_unit": "lbs" if lbs else "kg",
         },
         indent=2,
     )
@@ -793,12 +816,12 @@ def hevy_volume_json(weeks: int = 4, now: datetime | None = None) -> str:
     now = (now or datetime.now(tz)).astimezone(tz)
     first_week = hevy.week_start(now.date()) - timedelta(weeks=weeks - 1)
     try:
-        workouts, templates = _hevy_fetch(_local_midnight(first_week, tz))
+        workouts, templates, lbs = _hevy_fetch(_local_midnight(first_week, tz))
     except hevy.HevyError as exc:
         return json.dumps({"error": str(exc)})
     return json.dumps(
         {
-            "weeks": hevy.weekly_volume(workouts, templates, tz, weeks, now.date()),
+            "weeks": hevy.weekly_volume(workouts, templates, tz, weeks, now.date(), lbs),
             "weeks_requested": weeks,
             "notes": "Working sets exclude warm-ups and cardio exercises (reported as cardio_min); "
             "muscle group = the exercise's primary muscle; "
@@ -815,10 +838,10 @@ def hevy_prs_json(weeks: int = 12, now: datetime | None = None) -> str:
     tz = local_tz()
     now = (now or datetime.now(tz)).astimezone(tz)
     try:
-        workouts, templates = _hevy_fetch(now - timedelta(weeks=2 * weeks))
+        workouts, templates, lbs = _hevy_fetch(now - timedelta(weeks=2 * weeks))
     except hevy.HevyError as exc:
         return json.dumps({"error": str(exc)})
-    records = hevy.estimate_prs(workouts, templates, tz, weeks, now)
+    records = hevy.estimate_prs(workouts, templates, tz, weeks, now, lbs)
     return json.dumps(
         {
             "prs": records,
@@ -838,10 +861,14 @@ async def get_hevy_workouts(days: int = 7) -> str:
     ``days=1`` means today only (local time). One record per workout,
     oldest first: ``date``, ``title``, ``start`` / ``end`` (local ISO time),
     ``duration_min``, ``working_sets`` and ``tonnage_kg`` (warm-ups and
-    cardio excluded), ``cardio_min`` (treadmill, bike...), and ``exercises[]`` with ``name``, ``primary_muscle_group``
+    cardio excluded), ``cardio_min`` (treadmill, bike...), and
+    ``exercises[]`` with ``name``, ``primary_muscle_group``, ``equipment``
     and ``sets[]`` of ``{set_type (warmup|normal|failure|dropset),
     weight_kg, reps, rpe, duration_s, distance_m}`` — null fields are
-    omitted. Read-only.
+    omitted. Weights are exactly as logged in Hevy; for dumbbell exercises
+    that is normally the weight of ONE dumbbell (tonnage counts it once).
+    When the user's Hevy unit is lbs (``weight_unit``), sets also carry
+    ``weight_lb`` and workouts ``tonnage_lb``. Read-only.
     """
     return await anyio.to_thread.run_sync(hevy_workouts_json, days)
 
@@ -864,11 +891,14 @@ async def get_hevy_volume(weeks: int = 4) -> str:
 async def get_hevy_prs(weeks: int = 12) -> str:
     """Best estimated 1RM (Epley) per exercise over the last N weeks, from Hevy.
 
-    For each exercise trained in the period: ``best_e1rm_kg``, the ``date``
-    and ``set`` (weight_kg, reps, rpe) that produced it, and
+    Sorted heaviest first. For each exercise trained in the period:
+    ``best_e1rm_kg`` (plus ``best_e1rm_lb`` when the user logs in lbs), the
+    ``date`` and ``set`` (weight, reps, rpe) that produced it, and
     ``prev_best_e1rm_kg`` / ``change_kg`` / ``change_pct`` against the
     preceding N weeks (null when the exercise was not trained then).
-    Only working sets with 1-12 reps are used. Read-only.
+    Only working sets with 1-12 reps are used, exactly as logged: a light
+    set logged as "normal" or a dumbbell weight entered as the pair's total
+    shows up here as-is. Read-only.
     """
     return await anyio.to_thread.run_sync(hevy_prs_json, weeks)
 

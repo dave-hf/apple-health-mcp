@@ -145,3 +145,17 @@ def test_no_workout_files_returns_empty(tmp_data_dir: Path):
     result = json.loads(server.workouts_json(days=14, now=NOW))
     assert result["workouts"] == [] and result["sessions_returned"] == 0
     assert "workout sessions" not in server.list_metrics()
+
+
+def test_history_start_and_note_when_window_reaches_past_it(wk_server):
+    result = json.loads(wk_server.workouts_json(days=60, now=NOW))
+    assert result["history_start"] == "2026-11-20"
+    assert "only go back to 2026-11-20" in result["note"]
+    assert "note" not in json.loads(wk_server.workouts_json(days=7, now=NOW))
+
+
+def test_source_name_whitespace_normalised(wk_server):
+    hw = wk_server.hae_workouts
+    w = {"name": "Run", "start": "2026-11-29 08:00:00 +0100", "end": "2026-11-29 08:10:00 +0100",
+         "source": {"name": "Apple\u00a0Watch de X"}}
+    assert hw.summarize(w, 186, TZ)["source"] == "Apple Watch de X"
