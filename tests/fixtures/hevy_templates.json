@@ -1,0 +1,80 @@
+{
+ "list": {
+  "page": 1,
+  "page_count": 1,
+  "exercise_templates": [
+   {
+    "id": "BENCH",
+    "title": "Bench Press (Barbell)",
+    "type": "weight_reps",
+    "primary_muscle_group": "chest",
+    "secondary_muscle_groups": [
+     "triceps",
+     "shoulders"
+    ],
+    "equipment": "barbell",
+    "is_custom": false
+   },
+   {
+    "id": "OHP",
+    "title": "Overhead Press (Barbell)",
+    "type": "weight_reps",
+    "primary_muscle_group": "shoulders",
+    "secondary_muscle_groups": [
+     "triceps"
+    ],
+    "equipment": "barbell",
+    "is_custom": false
+   },
+   {
+    "id": "PUSHDOWN",
+    "title": "Triceps Pushdown",
+    "type": "weight_reps",
+    "primary_muscle_group": "triceps",
+    "secondary_muscle_groups": [],
+    "equipment": "barbell",
+    "is_custom": false
+   },
+   {
+    "id": "PLANK",
+    "title": "Plank",
+    "type": "duration",
+    "primary_muscle_group": "abdominals",
+    "secondary_muscle_groups": [],
+    "equipment": "barbell",
+    "is_custom": false
+   },
+   {
+    "id": "SQUAT",
+    "title": "Squat (Barbell)",
+    "type": "weight_reps",
+    "primary_muscle_group": "quadriceps",
+    "secondary_muscle_groups": [
+     "glutes"
+    ],
+    "equipment": "barbell",
+    "is_custom": false
+   },
+   {
+    "id": "TREAD",
+    "title": "Treadmill",
+    "type": "distance_duration",
+    "primary_muscle_group": "cardio",
+    "secondary_muscle_groups": [],
+    "equipment": "machine",
+    "is_custom": false
+   }
+  ]
+ },
+ "single": {
+  "CUSTOM1": {
+   "id": "CUSTOM1",
+   "title": "Nordic Curl",
+   "type": "reps_only",
+   "primary_muscle_group": "hamstrings",
+   "secondary_muscle_groups": [],
+   "equipment": "barbell",
+   "is_custom": true
+  }
+ }
+}
