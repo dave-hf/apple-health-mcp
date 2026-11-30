@@ -17,7 +17,13 @@ Heart-rate zones are percentages of ``MAX_HR`` (env, default 186):
 Z1 50-60 %, Z2 60-70 %, Z3 70-80 %, Z4 80-90 %, Z5 >= 90 %; lower bound
 inclusive. Each HR sample is weighted by the time until the next sample
 (capped at 5 min so a gap in the data does not count as zone time); the last
-sample runs to the workout end, capped at the typical sample spacing.
+sample runs to the workout end, capped at the typical sample spacing. Sample
+intervals are clipped to the workout's start and end, because per-minute
+buckets begin on the minute while workouts rarely do.
+
+Session times keep the UTC offset the phone recorded them with, so dates and
+clock times are the user's local time wherever the workout happened; only
+the ``days`` window uses ``LOCAL_TZ``.
 """
 from __future__ import annotations
 
@@ -167,8 +173,8 @@ def hr_samples(w: dict, tz: tzinfo) -> list[tuple[datetime, float, float]]:
     return out
 
 
-def sample_seconds(times: list[datetime], end: datetime | None) -> list[float]:
-    """Seconds each sample represents (see module docstring)."""
+def sample_seconds(times: list[datetime], start: datetime | None, end: datetime | None) -> list[float]:
+    """Seconds each sample represents within the workout (see module docstring)."""
     if not times:
         return []
     gaps = [(b - a).total_seconds() for a, b in zip(times, times[1:], strict=False)]
@@ -179,6 +185,10 @@ def sample_seconds(times: list[datetime], end: datetime | None) -> list[float]:
     if end is not None:
         last = min(max((end - times[-1]).total_seconds(), 0.0), typical)
     out.append(last)
+    if start is not None:
+        # Trim the part of each sample's interval that lies before the start
+        # (the first per-minute bucket usually opens before the workout does).
+        out = [max(0.0, d - max(0.0, (start - t).total_seconds())) for t, d in zip(times, out, strict=True)]
     return out
 
 
@@ -210,7 +220,7 @@ def summarize(w: dict, hr_max: int, tz: tzinfo) -> dict:
         duration_s = (end - start).total_seconds()
 
     samples = hr_samples(w, tz)
-    seconds = sample_seconds([s[0] for s in samples], end)
+    seconds = sample_seconds([s[0] for s in samples], start, end)
 
     hr = w.get("heartRate") if isinstance(w.get("heartRate"), dict) else {}
     avg_hr = _qty(hr.get("avg")) or _qty(w.get("avgHeartRate"))
@@ -221,11 +231,11 @@ def summarize(w: dict, hr_max: int, tz: tzinfo) -> dict:
         max_hr_val = max(s[2] for s in samples)
 
     rec = {
-        "date": start.astimezone(tz).date().isoformat() if start else None,
+        "date": start.date().isoformat() if start else None,
         "type": w.get("name"),
         "location": w.get("location"),
-        "start": start.astimezone(tz).isoformat(timespec="minutes") if start else None,
-        "end": end.astimezone(tz).isoformat(timespec="minutes") if end else None,
+        "start": start.isoformat(timespec="minutes") if start else None,
+        "end": end.isoformat(timespec="minutes") if end else None,
         "duration_min": _r(duration_s / 60 if duration_s is not None else None),
         "active_kcal": _r(energy_kcal(w.get("activeEnergyBurned") or w.get("activeEnergy")), 0),
         "distance_km": _r(distance_km(w.get("distance")), 2),

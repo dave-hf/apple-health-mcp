@@ -103,8 +103,26 @@ def test_sample_seconds_caps_gaps(wk_server):
     t0 = datetime(2026, 1, 1, 8, 0, tzinfo=TZ)
     times = [t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=1000)]
     # 940 s gap capped at 300; last sample runs 30 s to the end.
-    assert hw.sample_seconds(times, t0 + timedelta(seconds=1030)) == [60, 300, 30]
-    assert hw.sample_seconds([t0], None) == [60.0]
+    assert hw.sample_seconds(times, None, t0 + timedelta(seconds=1030)) == [60, 300, 30]
+    assert hw.sample_seconds([t0], None, None) == [60.0]
+
+
+def test_sample_seconds_clipped_to_workout_start(wk_server):
+    hw = wk_server.hae_workouts
+    t0 = datetime(2026, 1, 1, 8, 0, tzinfo=TZ)
+    # Workout starts at 08:00:51; the 08:00 bucket only counts its last 9 s.
+    times = [t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=120)]
+    start, end = t0 + timedelta(seconds=51), t0 + timedelta(seconds=150)
+    assert hw.sample_seconds(times, start, end) == [9.0, 60.0, 30.0]
+
+
+def test_times_keep_the_phone_offset(wk_server, monkeypatch):
+    # Server zone differs from the phone's: the session still reads in the
+    # offset it was recorded with, and lands on the same calendar date.
+    monkeypatch.setenv("LOCAL_TZ", "Pacific/Auckland")
+    run = _by_type(json.loads(wk_server.workouts_json(days=3650)))["Outdoor Run"]
+    assert run["start"] == "2026-11-29T08:00+01:00"
+    assert run["date"] == "2026-11-29"
 
 
 def test_zone_boundaries(wk_server):
