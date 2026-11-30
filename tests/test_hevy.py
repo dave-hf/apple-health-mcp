@@ -210,3 +210,35 @@ def test_list_metrics_mentions_hevy_when_configured(hevy_server):
     out = server.list_metrics()
     assert out.startswith("No health data available yet.")
     assert "get_hevy_workouts" in out
+
+
+def _auto_tz_server(tmp_data_dir: Path, monkeypatch, workouts: list[dict]):
+    monkeypatch.setenv("HEVY_API_KEY", API_KEY)
+    monkeypatch.delenv("LOCAL_TZ", raising=False)
+    (tmp_data_dir / "workouts_20261201_000000_000000.json").write_text(json.dumps({"data": {"workouts": workouts}}))
+    server = _import_server(tmp_data_dir)
+    server.hevy.reset_caches()
+    server._hevy_client = server.hevy.HevyClient(API_KEY, transport=httpx.MockTransport(FakeHevy()))
+    return server
+
+
+def test_timezone_follows_latest_phone_workout(tmp_data_dir: Path, monkeypatch):
+    # Older session recorded at home (+01:00), newest while travelling (-05:00).
+    server = _auto_tz_server(tmp_data_dir, monkeypatch, [
+        {"id": "a", "name": "Walk", "start": "2026-11-20 09:00:00 +0100", "end": "2026-11-20 09:30:00 +0100"},
+        {"id": "b", "name": "Run", "start": "2026-11-26 07:00:00 -0500", "end": "2026-11-26 07:30:00 -0500"},
+    ])
+    result = json.loads(server.hevy_workouts_json(days=7, now=NOW))
+    assert result["timezone"] == "UTC-05:00"
+    push = result["workouts"][1]
+    # 17:00Z shown as 12:00 local, still on the 27th.
+    assert push["start"] == "2026-11-27T12:00-05:00"
+    assert push["date"] == "2026-11-27"
+
+
+def test_explicit_local_tz_beats_phone_offset(tmp_data_dir: Path, monkeypatch):
+    server = _auto_tz_server(tmp_data_dir, monkeypatch, [
+        {"id": "b", "name": "Run", "start": "2026-11-26 07:00:00 -0500", "end": "2026-11-26 07:30:00 -0500"},
+    ])
+    monkeypatch.setenv("LOCAL_TZ", "Europe/Berlin")
+    assert json.loads(server.hevy_workouts_json(days=7, now=NOW))["timezone"] == "Europe/Berlin"

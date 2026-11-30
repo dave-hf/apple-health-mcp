@@ -51,7 +51,8 @@ def local_tz() -> tzinfo:
     """Timezone used to bucket workouts into calendar days and ISO weeks.
 
     ``LOCAL_TZ`` (an IANA name such as ``Europe/Berlin``) wins; otherwise the
-    server's own local zone is used.
+    server's own local zone is used. ``server.local_tz`` puts the phone's
+    current offset in between.
     """
     name = os.getenv("LOCAL_TZ")
     if name:
